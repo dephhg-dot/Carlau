@@ -1,0 +1,31 @@
+name: Build
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip
+        run: |
+          unzip -q -o project.zip -d proj
+          S=$(find proj -name settings.gradle | head -1)
+          echo "DIR=$(dirname "$S")" >> $GITHUB_ENV
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - run: gradle -p "$DIR" assembleRelease --no-daemon --stacktrace
+      - run: cp "$DIR/app/build/outputs/apk/release/app-release.apk" CarLauncher.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Launcher build ${{ github.run_number }}
+          files: CarLauncher.apk
+          make_latest: true
