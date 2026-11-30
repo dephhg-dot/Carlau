@@ -1,31 +1,21 @@
-name: Build
-on:
-  push:
-  workflow_dispatch:
-permissions:
-  contents: write
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Unzip
+      - name: Build and locate APK
+        shell: bash
         run: |
-          unzip -q -o project.zip -d proj
-          S=$(find proj -name settings.gradle | head -1)
-          echo "DIR=$(dirname "$S")" >> $GITHUB_ENV
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.9
-      - run: gradle -p "$DIR" assembleRelease --no-daemon --stacktrace
-      - run: cp "$DIR/app/build/outputs/apk/release/app-release.apk" CarLauncher.apk
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: build-${{ github.run_number }}
-          name: Launcher build ${{ github.run_number }}
-          files: CarLauncher.apk
-          make_latest: true
+          set -euo pipefail
+
+          echo "Gradle project: $DIR"
+          gradle -p "$DIR" clean assembleRelease --no-daemon --stacktrace
+
+          echo "Ищу собранный APK..."
+          find "$DIR" -type f -name '*.apk' -print
+
+          APK=$(find "$DIR/app/build/outputs/apk" -type f -name '*.apk' 2>/dev/null | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "::error::APK не найден. Проверяю каталоги сборки:"
+            find "$DIR/app/build/outputs" -type f -print || true
+            exit 1
+          fi
+
+          cp "$APK" CarLauncher.apk
+          ls -lh CarLauncher.apk
