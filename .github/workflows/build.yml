@@ -1,31 +1,79 @@
 name: Build
+
 on:
-push:
-workflow_dispatch:
+  push:
+  workflow_dispatch:
+
 permissions:
-contents: write
+  contents: write
+
 jobs:
-build:
-runs-on: ubuntu-latest
-steps:
-uses: actions/checkout@v4
-name: Unzip
-run: |
-unzip -q -o project.zip -d proj
-S=$(find proj -name settings.gradle | head -1)
-echo "DIR=$(dirname "$S")" >> $GITHUB_ENV
-uses: actions/setup-java@v4
-with:
-distribution: temurin
-java-version: 17
-uses: gradle/actions/setup-gradle@v4
-with:
-gradle-version: 8.9
-run: gradle -p "$DIR" assembleRelease --no-daemon --stacktrace
-run: cp "$DIR/app/build/outputs/apk/release/app-release.apk" CarLauncher.apk
-uses: softprops/action-gh-release@v2
-with:
-tag_name: build-${{ github.run_number }}
-name: Launcher build ${{ github.run_number }}
-files: CarLauncher.apk
-make_latest: true
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unzip project
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f project.zip
+          unzip -q -o project.zip -d proj
+          SETTINGS_FILE="$(find proj -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "::error::Не найден settings.gradle внутри project.zip"
+            find proj -maxdepth 4 -type f | head -200
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Gradle project: $PROJECT_DIR"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle -p "$PROJECT_DIR" clean assembleRelease --no-daemon --stacktrace
+
+      - name: Find and prepare APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find "$PROJECT_DIR/app/build/outputs/apk" -type f -name '*.apk' -print -quit)"
+          if [ -z "$APK" ]; then
+            echo "::error::Сборка завершилась, но APK не найден."
+            find "$PROJECT_DIR/app/build/outputs" -type f -print 2>/dev/null || true
+            exit 1
+          fi
+          cp "$APK" CarLauncher.apk
+          ls -lh CarLauncher.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarLauncher-APK
+          path: CarLauncher.apk
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Launcher build ${{ github.run_number }}
+          files: CarLauncher.apk
+          make_latest: true
