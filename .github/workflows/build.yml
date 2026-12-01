@@ -28,9 +28,14 @@ jobs:
           packages: 'platform-tools'
 
       - name: Install Android SDK packages
+        shell: bash
         run: |
+          set -euo pipefail
           yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager 'platforms;android-34' 'build-tools;34.0.0' 'platform-tools'
+          sdkmanager \
+            'platforms;android-34' \
+            'build-tools;34.0.0' \
+            'platform-tools'
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -38,21 +43,64 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build APK
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
+
           test -f project.zip
-          mkdir proj
+
+          rm -rf proj dist
+          mkdir -p proj dist
+
           unzip -q project.zip -d proj
+
           test -f proj/settings.gradle
+
           gradle --no-daemon -p proj clean assembleRelease
-          mkdir -p dist
-          APK=$(find proj/app/build/outputs/apk -name '*.apk' -print -quit)
+
+          APK="$(find proj/app/build/outputs/apk \
+            -type f -name '*.apk' -print -quit)"
+
           test -n "$APK"
-          cp "$APK" dist/CarLauncher-unsigned.apk
+
+          echo "APK=$APK" >> "$GITHUB_ENV"
+
+          ls -lh "$APK"
+
+      - name: Sign APK with AOSP platform test key
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          BASE="https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/security"
+
+          curl -fsSL "$BASE/platform.pk8?format=TEXT" \
+            | base64 --decode > /tmp/platform.pk8
+
+          curl -fsSL "$BASE/platform.x509.pem?format=TEXT" \
+            | base64 --decode > /tmp/platform.x509.pem
+
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+
+          "$BT/zipalign" -p 4 "$APK" dist/aligned.apk
+
+          "$BT/apksigner" sign \
+            --key /tmp/platform.pk8 \
+            --cert /tmp/platform.x509.pem \
+            --out dist/CarLauncher-PIP-test.apk \
+            dist/aligned.apk
+
+          "$BT/apksigner" verify --verbose \
+            dist/CarLauncher-PIP-test.apk
+
+          rm -f dist/aligned.apk
+          rm -f /tmp/platform.pk8 /tmp/platform.x509.pem
+
+          ls -lh dist/CarLauncher-PIP-test.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: CarLauncher-APK
-          path: dist/CarLauncher-unsigned.apk
+          name: CarLauncher-PIP-test-APK
+          path: dist/CarLauncher-PIP-test.apk
           if-no-files-found: error
