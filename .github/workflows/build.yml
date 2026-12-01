@@ -1,106 +1,107 @@
-
 name: Build CarLauncher
-
 on:
   push:
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: 'platform-tools'
+      - uses: android-actions/setup-android@v3
 
-      - name: Install Android SDK packages
+      - name: Accept Android SDK licences and install build tools
         shell: bash
         run: |
           set -euo pipefail
           yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager \
-            'platforms;android-34' \
-            'build-tools;34.0.0' \
-            'platform-tools'
+          sdkmanager 'platforms;android-34' 'build-tools;34.0.0' 'platform-tools'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
-      - name: Build APK
+      - name: Unpack project (head unit + phone copies)
         shell: bash
         run: |
           set -euo pipefail
-
-          test -f project.zip
-
-          rm -rf proj dist
-          mkdir -p proj dist
-
+          test -f project.zip || { echo 'project.zip is missing from repository root'; exit 1; }
+          rm -rf proj proj-phone
+          mkdir proj
           unzip -q project.zip -d proj
+          test -f proj/settings.gradle || { echo 'settings.gradle not found at project.zip root'; find proj -maxdepth 3 -type f | head -80; exit 1; }
+          # Копия для телефона: без sharedUserId=android.uid.system
+          # (с ним телефон не поставит APK ни при какой подписи).
+          cp -r proj proj-phone
+          sed -i 's/ android:sharedUserId="[^"]*"//' proj-phone/app/src/main/AndroidManifest.xml
+          sed -i 's/carlau-teyes/carlau-phone/' proj-phone/app/build.gradle
+          if grep -q 'sharedUserId' proj-phone/app/src/main/AndroidManifest.xml; then
+            echo 'sharedUserId was not removed from the phone manifest'; exit 1
+          fi
 
-          test -f proj/settings.gradle
-
+      - name: Build head unit APK (unsigned)
+        shell: bash
+        run: |
+          set -euo pipefail
           gradle --no-daemon -p proj clean assembleRelease
-
-          APK="$(find proj/app/build/outputs/apk \
-            -type f -name '*.apk' -print -quit)"
-
-          test -n "$APK"
-
+          APK="$(find proj/app/build/outputs/apk -type f -name '*.apk' -print -quit)"
+          test -n "$APK" || { echo 'Gradle did not produce an APK'; find proj/app/build/outputs -type f -print || true; exit 1; }
           echo "APK=$APK" >> "$GITHUB_ENV"
 
-          ls -lh "$APK"
-
-      - name: Sign APK with AOSP platform test key
+      - name: Build phone APK (unsigned)
         shell: bash
         run: |
           set -euo pipefail
+          gradle --no-daemon -p proj-phone clean assembleRelease
+          APK_PHONE="$(find proj-phone/app/build/outputs/apk -type f -name '*.apk' -print -quit)"
+          test -n "$APK_PHONE" || { echo 'Gradle did not produce a phone APK'; find proj-phone/app/build/outputs -type f -print || true; exit 1; }
+          echo "APK_PHONE=$APK_PHONE" >> "$GITHUB_ENV"
 
-          BASE="https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/security"
-
-          curl -fsSL "$BASE/platform.pk8?format=TEXT" \
-            | base64 --decode > /tmp/platform.pk8
-
-          curl -fsSL "$BASE/platform.x509.pem?format=TEXT" \
-            | base64 --decode > /tmp/platform.x509.pem
-
+      - name: Sign head unit APK with public AOSP platform development key
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE='https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/security'
+          curl -fsSL "$BASE/platform.pk8?format=TEXT" | base64 --decode > /tmp/platform.pk8
+          curl -fsSL "$BASE/platform.x509.pem?format=TEXT" | base64 --decode > /tmp/platform.x509.pem
+          test -s /tmp/platform.pk8 && test -s /tmp/platform.x509.pem
           BT="$ANDROID_HOME/build-tools/34.0.0"
-
-          "$BT/zipalign" -p 4 "$APK" dist/aligned.apk
-
-          "$BT/apksigner" sign \
-            --key /tmp/platform.pk8 \
-            --cert /tmp/platform.x509.pem \
-            --out dist/CarLauncher-PIP-test.apk \
-            dist/aligned.apk
-
-          "$BT/apksigner" verify --verbose \
-            dist/CarLauncher-PIP-test.apk
-
-          rm -f dist/aligned.apk
-          rm -f /tmp/platform.pk8 /tmp/platform.x509.pem
-
+          mkdir -p dist
+          "$BT/zipalign" -f -p 4 "$APK" dist/aligned.apk
+          "$BT/apksigner" sign --key /tmp/platform.pk8 --cert /tmp/platform.x509.pem --out dist/CarLauncher-PIP-test.apk dist/aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs dist/CarLauncher-PIP-test.apk
+          rm -f dist/aligned.apk /tmp/platform.pk8 /tmp/platform.x509.pem
           ls -lh dist/CarLauncher-PIP-test.apk
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - name: Sign phone APK with a generated key
+        shell: bash
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          keytool -genkeypair -keystore /tmp/phone.jks -storepass android -keypass android \
+            -alias phone -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=CarLauncher phone'
+          "$BT/zipalign" -f -p 4 "$APK_PHONE" dist/aligned-phone.apk
+          "$BT/apksigner" sign --ks /tmp/phone.jks --ks-pass pass:android --key-pass pass:android \
+            --out dist/CarLauncher-phone.apk dist/aligned-phone.apk
+          "$BT/apksigner" verify --verbose --print-certs dist/CarLauncher-phone.apk
+          rm -f dist/aligned-phone.apk /tmp/phone.jks
+          ls -lh dist/CarLauncher-phone.apk
+
+      - uses: actions/upload-artifact@v4
         with:
           name: CarLauncher-PIP-test-APK
           path: dist/CarLauncher-PIP-test.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CarLauncher-phone-APK
+          path: dist/CarLauncher-phone.apk
           if-no-files-found: error
