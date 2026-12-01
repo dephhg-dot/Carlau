@@ -1,35 +1,56 @@
-env:
- name: build
+
+name: Build CarLauncher
 
 on:
-  workflow_dispatch:
   push:
-    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      DIR: .
-    steps:
-      - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Build release APK
-        run: gradle -p "$DIR" assembleRelease --no-daemon --stacktrace
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager 'platforms;android-34' 'build-tools;34.0.0' 'platform-tools'
 
-      - name: Rename APK
-        run: cp "$DIR/app/build/outputs/apk/release/app-release.apk" CarLauncher.apk
-
-      - uses: softprops/action-gh-release@v2
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          files: CarLauncher.apk
-          tag_name: build-${{ github.run_number }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          gradle-version: '8.7'
+
+      - name: Build APK
+        run: |
+          set -e
+          test -f project.zip
+          mkdir proj
+          unzip -q project.zip -d proj
+          test -f proj/settings.gradle
+          gradle --no-daemon -p proj clean assembleRelease
+          mkdir -p dist
+          APK=$(find proj/app/build/outputs/apk -name '*.apk' -print -quit)
+          test -n "$APK"
+          cp "$APK" dist/CarLauncher-unsigned.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarLauncher-APK
+          path: dist/CarLauncher-unsigned.apk
+          if-no-files-found: error
